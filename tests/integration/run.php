@@ -55,6 +55,7 @@ if (($argv[1] ?? '') === 'prepare') {
     $ns = "plugin.$pid.instance.$iid";
     setConfig($ns, 'ticket_format', '{DEPT}-{YY}-{NNNN}');
     setConfig($ns, 'ticket_restart', 'year');
+    setConfig($ns, 'ticket_task_format', '{TICKET}-T{NNN}');
     setConfig($ns, 'task_format', '{DEPT}-T{YY}-{NNNN}');
     setConfig($ns, 'task_restart', 'year');
     setConfig($ns, 'note', '1');
@@ -85,9 +86,9 @@ function create(int $dept, array $more = array()): Ticket
     }
     return $t;
 }
-function task(int $dept): Task
+function task(int $dept, int $ticket = 0): Task
 {
-    $t = Task::create(array('object_id' => 0, 'object_type' => 'T', 'internal_formdata' => array('dept_id' => $dept),
+    $t = Task::create(array('object_id' => $ticket, 'object_type' => $ticket ? 'T' : 'A', 'internal_formdata' => array('dept_id' => $dept),
         'default_formdata' => array('title' => 'Number test'), 'description' => 'x', 'staffId' => 1, 'poster' => 'Test'));
     if (!$t) {
         fwrite(STDERR, "task not created\n");
@@ -121,12 +122,13 @@ function warnings(): int
     return (int) scalar('SELECT COUNT(*) FROM ' . SYSLOG_TABLE . " WHERE title='Ticket Numbers'");
 }
 /** Other settings for the following checks, as bootstrap() would hand them over. */
-function rules(?string $ticket, string $restart = 'year', array $codes = array(), ?string $task = null): void
+function rules(?string $ticket, string $restart = 'year', array $codes = array(), ?string $task = null, ?string $ticketTask = null): void
 {
     $rules = $errors = array();
-    foreach (array('ticket' => $ticket, 'task' => $task) as $kind => $template) {
+    foreach (array('ticket' => $ticket, 'task' => $task, 'ticket_task' => $ticketTask) as $kind => $template) {
         if ($template !== null) {
-            $format = TicketNumbersFormat::compile($template, TicketNumbersFormat::CODES, $restart, $errors);
+            $format = TicketNumbersFormat::compile($template, TicketNumbersConfig::variables($kind),
+                $kind === 'ticket_task' ? 'never' : $restart, $errors);
             if (!$format) {
                 fwrite(STDERR, json_encode($errors) . "\n");
                 exit(2);
@@ -141,7 +143,7 @@ $find = static function (string $n, ?string $email = null) use ($id) { return $i
 
 // Leftovers of a former run: tickets, tasks, counters and old numbers of the test years 2093 to 2099.
 q('DELETE FROM ' . TICKET_TABLE . " WHERE number REGEXP '-(20)?9[3-9]([0-9]{2})?-'");
-q('DELETE FROM ' . TASK_TABLE . " WHERE number REGEXP '-T9[3-9]-'");
+q('DELETE FROM ' . TASK_TABLE . " WHERE number REGEXP '-T?9[3-9]-'");
 q('DELETE FROM ' . CONFIG_TABLE . ' WHERE namespace=' . db_input(NS)
     . " AND (`key` REGEXP '^counter\\..*\\.209' OR `key` REGEXP '^old\\..*-T?(20)?9[3-9]([0-9]{2})?-')");
 
@@ -352,6 +354,62 @@ check('T11 department without a code', preg_match('/^\d+$/', stored($k2)) === 1,
 Task::lookup($K)->delete();
 check('T11 deleted', Task::lookupIdByNumber('SRV-T95-0001') === null);
 
+// ---- T14 tasks on a ticket
+rules('{DEPT}-{YY}-{NNNN}', 'year', $depts, '{DEPT}-T{YY}-{NNNN}', '{TICKET}-T{NNN}');
+$at('2093-01-01');
+$byNo = static function (string $n) { return (int) Task::lookupIdByNumber($n); };
+$t = create($support);
+$T = $id($t);
+$k1 = task($sales, $T);
+$k2 = task($support, $T);
+$free = task($support);
+check('T14 number of the ticket, counted per ticket', stored($t) === 'SRV-93-0001' && stored($k1) === 'SRV-93-0001-T001' && stored($k2) === 'SRV-93-0001-T002',
+    array(stored($t), stored($k1), stored($k2)));
+check('T14 a task without a ticket has the other format', stored($free) === 'SRV-T93-0001', stored($free));
+change($k1, array('dept_id' => $maintenance));
+check('T14 transfer of the task alone changes nothing', stored($k1) === 'SRV-93-0001-T001', stored($k1));
+change($t, array('dept_id' => $sales));
+check('T14 transfer of the ticket: all its tasks follow', stored($k1) === 'IDEA-93-0001-T001' && stored($k2) === 'IDEA-93-0001-T002', array(stored($k1), stored($k2)));
+check('T14 other tasks do not', stored($free) === 'SRV-T93-0001');
+check('T14 note on the ticket only', notes($t) === 1 && notes($k1) === 0);
+$K1 = $id($k1);
+check('T14 old, current, short and lower case number', $byNo('SRV-93-0001-T001') === $K1 && $byNo('IDEA-93-0001-T001') === $K1
+    && $byNo('93-0001-T001') === $K1 && $byNo('srv-93-0001-t001') === $K1);
+check('T14 unknown ones find nothing', $byNo('SRV-93-0001-T009') === 0 && $byNo('ALR-93-0001-T001') === 0 && $byNo("SRV-93-0001-T001' OR 1=1") === 0
+    && $find('SRV-93-0001-T001') === null);
+$k3 = task($support, $T);
+check('T14 the next task continues the counter', stored($k3) === 'IDEA-93-0001-T003', stored($k3));
+change($t, array('dept_id' => $support));
+check('T14 there and back', stored($k1) === 'SRV-93-0001-T001' && stored($k3) === 'SRV-93-0001-T003' && $byNo('IDEA-93-0001-T001') === $K1);
+check('T14 old number of a task created in between', $byNo('IDEA-93-0001-T003') === $id($k3));
+
+$u = create($support);
+$ku = task($support, $id($u));
+change($k2, array('object_id' => $id($u)));
+check('T14 moved to another ticket: next number there, with a note', stored($k2) === stored($u) . '-T002' && notes($k2) === 1, stored($k2));
+check('T14 its old number still finds it', $byNo('SRV-93-0001-T002') === $id($k2));
+change($t, array('dept_id' => $sales));
+check('T14 it no longer follows the first ticket', stored($k2) === stored($u) . '-T002' && stored($k1) === 'IDEA-93-0001-T001');
+change($k2, array('object_id' => 0, 'object_type' => 'A'));
+check('T14 taken off the ticket: number of its own', stored($k2) === 'SRV-T93-0002', stored($k2));
+change($free, array('object_id' => $T, 'object_type' => 'T'));
+check('T14 put on a ticket', stored($free) === 'IDEA-93-0001-T004' && $byNo('SRV-T93-0001') === $id($free), stored($free));
+
+q('UPDATE ' . TASK_TABLE . " SET number='4711' WHERE id=$K1");
+change($t, array('dept_id' => $support));
+check('T14 osTicket number on a task stays', stored($k1) === '4711' && stored($k3) === 'SRV-93-0001-T003', stored($k1));
+$l = task($support, $legacy);
+check('T14 ticket with an osTicket number', stored($l) === $legacyNumber . '-T001' || preg_match('/^' . $legacyNumber . '-T\d{3}$/', stored($l)) === 1, stored($l));
+Task::lookup($id($k3))->delete();
+$k5 = task($support, $T);
+check('T14 number of a deleted task is not given out again', stored($k5) === 'SRV-93-0001-T005', stored($k5));
+Ticket::lookup($id($u))->delete();
+check('T14 deleted ticket: its counter is gone', (int) scalar('SELECT COUNT(*) FROM ' . CONFIG_TABLE . ' WHERE namespace=' . db_input(NS)
+    . " AND `key`='counter.task.ticket-" . $id($u) . "'") === 0);
+rules('{DEPT}-{YY}-{NNNN}', 'year', $depts, '{DEPT}-T{YY}-{NNNN}');
+$k6 = task($support, $T);
+check('T14 format for tasks on a ticket empty: the other one', stored($k6) === 'SRV-T93-0003', stored($k6));
+
 // ---- T12 failure: creation goes on
 rules('{DEPT}-{YY}-{NNNN}', 'year', array('DEPT' => array($support => 'SRV')));
 q('INSERT INTO ' . CONFIG_TABLE . ' (namespace, `key`, value, updated) VALUES (' . db_input(NS) . ", 'counter.ticket.2094', '9223372036854775806', NOW())"
@@ -383,7 +441,11 @@ $r = $save(array('ticket_format' => '{DEPT}-{YY}-{NNNN}', 'task_format' => '{dep
 check('T13 same format for both', $r[0] === false && isset($r[1]['task_format']));
 $r = $save(array("code_dept_$support" => 'ABCDEF', 'ticket_format' => 'TICKET-{DEPT}-{YY}-{NNNN}'));
 check('T13 too long with the longest code', $r[0] === false && isset($r[1]['ticket_format']), $r[1]);
-$r = $save(array('ticket_format' => '', 'task_format' => ''));
+$r = $save(array("code_dept_$support" => 'ABCDEF', 'ticket_task_format' => '{TICKET}-T{NNN}'));
+check('T13 task number too long with the longest ticket number', $r[0] === false && isset($r[1]['ticket_task_format']) && !isset($r[1]['ticket_format']), $r[1]);
+$r = $save(array('ticket_task_format' => '{TICKET}-T{NNN}'));
+check('T13 defaults are valid', $r[0] === true, $r[1]);
+$r = $save(array('ticket_format' => '', 'task_format' => '', 'ticket_task_format' => ''));
 check('T13 both empty is fine', $r[0] === true, $r[1]);
 $r = $save(array('ticket_restart' => '{"month":"Every month"}'));
 check('T13 restart is checked against the format', $r[0] === false && isset($r[1]['ticket_format']));

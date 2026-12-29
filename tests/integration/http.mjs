@@ -68,7 +68,7 @@ check('API with the old number', r.status === 200 && r.text.includes(now), r.sta
 
 // ---- tasks: create over the API, move in the panel, find by the old number
 const mk = await Promise.all(Array.from({ length: 5 }, (_, i) => api(`/api/tickets/tasks.json`, { method: 'POST',
-  body: JSON.stringify({ title: `task ${i}`, description: 'x', departmentId: Number(home), ticketNumber: now }) })));
+  body: JSON.stringify({ title: `task ${i}`, description: 'x', departmentId: Number(home) }) })));
 const taskNo = mk.map(c => (c.text.match(/[A-Z]{2,6}-T\d{2}-\d{4,}/) || [])[0]);
 check('5 parallel tasks, 5 different numbers', taskNo.every(Boolean) && new Set(taskNo.map(n => n.split('-').slice(1).join('-'))).size === 5,
   mk.map(c => c.status + ' ' + c.text.slice(0, 160)).join(' | '));
@@ -89,6 +89,25 @@ if (taskNo[0]) {
     check('task suggestions after the transfer', r.text.includes(taskNow), r.text.slice(0, 200));
   }
 }
+// tasks on a ticket follow it
+const parent = numbers[1];
+const sub = await Promise.all(Array.from({ length: 4 }, (_, i) => api('/api/tickets/tasks.json', { method: 'POST',
+  body: JSON.stringify({ title: `sub ${i}`, description: 'x', departmentId: Number(home), ticketNumber: parent }) })));
+const subNo = sub.map(c => (c.text.match(/[A-Z]{2,6}-\d{2}-\d{4,}-T\d{3,}/) || [])[0]).sort();
+check('4 parallel tasks on a ticket: T001 to T004', subNo.join() === [1, 2, 3, 4].map(i => `${parent}-T00${i}`).join(), sub.map(c => c.text.slice(0, 160)).join(' | '));
+r = await scp(`/scp/tickets.php?number=${parent}`);
+const pid2 = (r.text.match(/tickets\.php\?id=(\d+)/) || [])[1];
+await scp(`/scp/ajax.php/tickets/${pid2}/transfer`, { headers: { 'X-CSRFToken': csrf, 'X-Requested-With': 'XMLHttpRequest' }, body: { [select[1]]: target[1], __CSRFToken__: csrf } });
+const subNow = parent.replace(/^[A-Z]+/, 'IDEA') + '-T002', subOld = parent + '-T002';
+for (const q of [subOld, subNow, subNow.replace(/^IDEA-/, '')]) {
+  r = await scp(`/scp/tasks.php?a=search&query=${q}`);
+  check(`task search after the ticket moved: ${q === subOld ? 'old' : q === subNow ? 'current' : 'short'}`, r.text.includes(subNow), 'not in the list');
+  r = await api(`/api/tickets/tasks/${q}.json`);
+  check('same over the API', r.status === 200 && r.text.includes(subNow), r.status + ' ' + r.text.slice(0, 160));
+}
+r = await scp(`/scp/tickets.php?id=${pid2}`);
+check('ticket page after the move', r.status === 200 && r.text.includes(parent.replace(/^[A-Z]+/, 'IDEA')));
+
 const lists = [];
 for (const dir of [0, 1]) {
   r = await scp(`/scp/tasks.php?status=open&sort=number&dir=${dir}`);
@@ -142,10 +161,12 @@ r = { text: await save(v => (v === 'SUP' ? 'X-1' : v)) };
 check('settings: invalid code is not stored', r.text.includes('value="SUP"'));
 r = { text: await save(v => v, {}, { ticket_format: '{DEPT}-{NNNN}' }) };
 check('settings: invalid format is not stored', r.text.includes('value="{DEPT}-{YY}-{NNNN}"'));
-await save(v => (v === 'SUP' ? 'SRV' : v), {}, { ticket_format: '{DEPT}-{YYYY}-{NNNNN}' });
+r = { text: await save(v => v, {}, { ticket_format: '{DEPT}-{YYYY}-{NNNNN}' }) };
+check('settings: no room left for the task counter is refused', r.text.includes('value="{DEPT}-{YY}-{NNNN}"'));
+await save(v => (v === 'SUP' ? 'SRV' : v), {}, { ticket_format: '{DEPT}-{YYYY}-{NNN}' });
 const plain = async () => (await api('/api/tickets.json', { method: 'POST', body: JSON.stringify({ name: 'Alice', email: 'alice@acme.example', subject: 'format', message: 'x', autorespond: false, alert: false }) })).text;
 let t = await plain();
-check('settings: four-digit year, five counter digits', /SRV-20\d\d-\d{5}\b/.test(t), t);
+check('settings: four-digit year, three counter digits', /SRV-20\d\d-\d{3}\b/.test(t), t);
 await save(v => v, {}, { ticket_format: '{DEPT}-{YY}-{NNNN}' });
 t = await plain();
 check('settings: back to two and four', /SRV-\d\d-\d{4}\b/.test(t), t);

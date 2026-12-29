@@ -7,6 +7,8 @@ declare(strict_types=1);
  *
  * Codes ({DEPT}, {TOPIC}, {SLA}, {SOURCE}) follow the ticket. Everything
  * else (date, counter, fixed text) is set once and never changes.
+ *
+ * {TICKET} is for tasks on a ticket: the whole number of that ticket.
  */
 final class TicketNumbersFormat
 {
@@ -17,8 +19,9 @@ final class TicketNumbersFormat
 
     public const CODES = array('DEPT', 'TOPIC', 'SLA', 'SOURCE');
     public const TASK_CODES = array('DEPT');
+    public const TICKET_TASK_CODES = array('TICKET');
 
-    /** @var array<int, array{0:string, 1:string}> kind (text, code, date, n) and value */
+    /** @var array<int, array{0:string, 1:string}> kind (text, code, ticket, date, n) and value */
     private $parts;
 
     /** @param array<int, array{0:string, 1:string}> $parts */
@@ -36,6 +39,7 @@ final class TicketNumbersFormat
     {
         $errors = array();
         $template = self::clean($template);
+        $onTicket = in_array('TICKET', $codes, true);
         $parts = array();
         $seen = array();
         foreach (preg_split('/(\{[^{}]*\})/', $template, -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY) as $piece) {
@@ -50,10 +54,10 @@ final class TicketNumbersFormat
             if (preg_match('/^N{1,8}$/D', $name)) {
                 $parts[] = array('n', (string) strlen($name));
                 $name = 'N';
-            } elseif (in_array($name, array('YY', 'YYYY', 'MM'), true)) {
+            } elseif (!$onTicket && in_array($name, array('YY', 'YYYY', 'MM'), true)) {
                 $parts[] = array('date', $name);
             } elseif (in_array($name, $codes, true)) {
-                $parts[] = array('code', $name);
+                $parts[] = array($name === 'TICKET' ? 'ticket' : 'code', $name);
             } else {
                 $errors[] = sprintf('%s is not available here.', $piece);
                 continue;
@@ -66,6 +70,9 @@ final class TicketNumbersFormat
         }
         if (!isset($seen['N']) || end($parts)[0] !== 'n') {
             $errors[] = 'The counter, e.g. {NNNN}, has to be at the end.';
+        }
+        if ($onTicket && (!$parts || $parts[0][0] !== 'ticket' || ($parts[1][0] ?? '') !== 'text')) {
+            $errors[] = '{TICKET} has to be at the start, followed by a hyphen or a letter.';
         }
         if ($restart !== 'never' && !isset($seen['YY'])) {
             $errors[] = 'A counter that restarts needs {YY} or {YYYY}, otherwise numbers repeat.';
@@ -140,6 +147,12 @@ final class TicketNumbersFormat
                     }
                     $out .= $codes[$part[1]];
                     break;
+                case 'ticket':
+                    if (!preg_match('/^[A-Za-z0-9-]+$/D', $codes['TICKET'] ?? '')) {
+                        return null;
+                    }
+                    $out .= $codes['TICKET'];
+                    break;
                 case 'date':
                     $out .= $now->format(array('YY' => 'y', 'YYYY' => 'Y', 'MM' => 'm')[$part[1]]);
                     break;
@@ -184,18 +197,35 @@ final class TicketNumbersFormat
         return preg_match($this->regex(0), $number, $m) ? (int) end($m) : null;
     }
 
-    /** LIKE pattern: this number under any code. Codes hold letters only, so nothing needs escaping. */
-    public function anyCode(DateTimeInterface $now, ?int $counter): string
+    /**
+     * LIKE pattern: this number under any code. Neither codes nor ticket
+     * numbers hold wildcards, so nothing needs escaping.
+     */
+    public function anyCode(DateTimeInterface $now, ?int $counter, string $ticket = ''): string
     {
         $out = '';
         foreach ($this->parts as $part) {
             if ($part[0] === 'code' || ($part[0] === 'n' && $counter === null)) {
                 $out .= '%';
             } else {
-                $out .= (new self(array($part)))->build(array(), $now, (int) $counter);
+                $out .= (new self(array($part)))->build(array('TICKET' => $ticket), $now, (int) $counter);
             }
         }
         return $out;
+    }
+
+    /**
+     * Task number on a ticket => number of the ticket and the rest, e.g.
+     * SRV-27-0123-T1 => SRV-27-0123 and -T1.
+     *
+     * @return array{0:string, 1:string}|null
+     */
+    public function splitTicket(string $number): ?array
+    {
+        if ($this->parts[0][0] !== 'ticket' || !preg_match($this->regex(0), $number, $m)) {
+            return null;
+        }
+        return array($m[1], substr($number, strlen($m[1])));
     }
 
     /** Is this the number without its leading codes and text, e.g. 27-0123? */
@@ -219,7 +249,7 @@ final class TicketNumbersFormat
     {
         $sum = 1; // room for a counter that outgrows its digits
         foreach ($this->parts as $part) {
-            if ($part[0] === 'code') {
+            if ($part[0] === 'code' || $part[0] === 'ticket') {
                 $sum += $codeLengths[$part[1]] ?? 0;
             } elseif ($part[0] === 'n') {
                 $sum += (int) $part[1];
@@ -243,6 +273,9 @@ final class TicketNumbersFormat
             switch ($part[0]) {
                 case 'code':
                     $out .= '([A-Z]{' . self::CODE_MIN . ',' . self::CODE_MAX . '})';
+                    break;
+                case 'ticket':
+                    $out .= '([A-Za-z0-9-]+)';
                     break;
                 case 'date':
                     $out .= '(\d{' . strlen($part[1]) . '})';

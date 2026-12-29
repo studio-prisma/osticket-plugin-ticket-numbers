@@ -44,9 +44,9 @@ class TicketNumbersPlugin extends Plugin
         }
         $rules = array();
         $codes = array();
-        foreach (array('ticket', 'task') as $kind) {
+        foreach (array_keys(TicketNumbersConfig::DEFAULTS) as $kind) {
             $template = TicketNumbersFormat::clean($config->get($kind . '_format', TicketNumbersConfig::DEFAULTS[$kind]));
-            $restart = TicketNumbersFormat::choice($config->get($kind . '_restart'), TicketNumbersConfig::RESTART);
+            $restart = $kind === 'ticket_task' ? 'never' : TicketNumbersFormat::choice($config->get($kind . '_restart'), TicketNumbersConfig::RESTART);
             $errors = array();
             $format = $template === '' ? null
                 : TicketNumbersFormat::compile($template, TicketNumbersConfig::variables($kind), $restart, $errors);

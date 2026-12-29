@@ -14,7 +14,7 @@ final class TicketNumbersRunner
     /** Column behind each code */
     private const COLUMNS = array('DEPT' => 'dept_id', 'TOPIC' => 'topic_id', 'SLA' => 'sla_id', 'SOURCE' => 'source');
 
-    /** @var array<string, array{format:TicketNumbersFormat, restart:string}> by kind */
+    /** @var array<string, array{format:TicketNumbersFormat, restart:string}> ticket, task, ticket_task */
     private static $rules = array();
     /** @var array<string, array<int|string, string>> variable => key => code */
     private static $codes = array();
@@ -54,10 +54,18 @@ final class TicketNumbersRunner
     public static function onUpdated($object, &$data = null): void
     {
         $kind = self::kind($object);
-        if (!isset(self::$rules[$kind]) || !is_array($data) || !is_array($data['dirty'] ?? null)) {
+        if (!is_array($data) || !is_array($data['dirty'] ?? null)) {
             return;
         }
-        $format = self::$rules[$kind]['format'];
+        if ($kind === 'task' && isset(self::$rules['ticket_task']) && array_key_exists('object_id', $data['dirty'])) {
+            self::relink($object);
+            return;
+        }
+        $rule = self::rule($object);
+        if (!$rule) {
+            return;
+        }
+        $format = $rule['format'];
         $relevant = array_intersect_key(self::COLUMNS, array_flip($format->codes()));
         if (!array_intersect_key(array_flip($relevant), $data['dirty'])) {
             return;
@@ -81,18 +89,82 @@ final class TicketNumbersRunner
             }
             TicketNumbersStore::rename($kind, $id, $old, $new);
             $object->ht['number'] = $new;
-            if (self::$note && !$fresh && ($thread = $object->getThread())) {
-                $errors = array();
-                $thread->addNote(array(
-                    'title'   => $kind === 'task' ? 'Task number changed' : 'Ticket number changed',
-                    'note'    => new TextThreadEntryBody($old . ' → ' . $new),
-                    'staffId' => 0,
-                    'poster'  => 'SYSTEM',
-                ), $errors);
+            if (!$fresh) {
+                self::note($object, $old, $new);
+            }
+            if ($kind === 'ticket') {
+                self::renameTasks($id, $new);
             }
         } catch (Throwable $e) {
             self::log(ucfirst($kind) . " $id keeps its number: " . $e->getMessage());
         }
+    }
+
+    /**
+     * A task was moved to another ticket, or taken off or put on one: it gets
+     * a new number there. Numbers in another format stay.
+     */
+    private static function relink($task): void
+    {
+        $id = (int) $task->getId();
+        try {
+            $old = (string) $task->getNumber();
+            $ours = false;
+            foreach (array('ticket_task', 'task') as $name) {
+                $ours = $ours || (isset(self::$rules[$name]) && self::$rules[$name]['format']->counter($old) !== null);
+            }
+            $new = $ours ? self::allocate($task) : null;
+            if ($new === null) {
+                return;
+            }
+            TicketNumbersStore::rename('task', $id, $old, $new);
+            $task->ht['number'] = $new;
+            self::note($task, $old, $new);
+        } catch (Throwable $e) {
+            self::log("Task $id keeps its number: " . $e->getMessage());
+        }
+    }
+
+    /**
+     * The number of a ticket changed: its tasks follow. No note on each task,
+     * the one on the ticket says it. A task is left alone if its number does
+     * not come from a number of this ticket.
+     */
+    private static function renameTasks(int $ticketId, string $ticketNumber): void
+    {
+        $format = self::$rules['ticket_task']['format'] ?? null;
+        foreach ($format ? TicketNumbersStore::tasksOf($ticketId) : array() as $id => $old) {
+            try {
+                $split = $format->splitTicket($old);
+                if (!$split || $split[0] === $ticketNumber || TicketNumbersStore::current('ticket', $split[0]) !== $ticketNumber) {
+                    continue;
+                }
+                $new = $ticketNumber . $split[1];
+                if (strlen($new) > TicketNumbersFormat::LENGTH_MAX) {
+                    throw new RuntimeException("$new is too long");
+                }
+                if (TicketNumbersStore::taken('task', $new) && TicketNumbersStore::current('task', $new) !== $old) {
+                    throw new RuntimeException("$new is in use");
+                }
+                TicketNumbersStore::rename('task', $id, $old, $new);
+            } catch (Throwable $e) {
+                self::log("Task $id keeps its number: " . $e->getMessage());
+            }
+        }
+    }
+
+    private static function note($object, string $old, string $new): void
+    {
+        if (!self::$note || !($thread = $object->getThread())) {
+            return;
+        }
+        $errors = array();
+        $thread->addNote(array(
+            'title'   => $object instanceof Task ? 'Task number changed' : 'Ticket number changed',
+            'note'    => new TextThreadEntryBody($old . ' → ' . $new),
+            'staffId' => 0,
+            'poster'  => 'SYSTEM',
+        ), $errors);
     }
 
     public static function onDeleted($object, &$data = null): void
@@ -131,13 +203,7 @@ final class TicketNumbersRunner
             return;
         }
         try {
-            $current = TicketNumbersStore::current($kind, $number);
-            $format = self::$rules[$kind]['format'] ?? null;
-            if ($current === null && $format && $format->isShort($number)) {
-                $hits = array_values(array_filter(TicketNumbersStore::like($kind, '%' . $number, 20),
-                    static function ($hit) use ($format) { return $format->counter($hit) !== null; }));
-                $current = count($hits) === 1 ? $hits[0] : null;
-            }
+            $current = self::find($kind, $number);
             if ($current !== null) {
                 $data['current'] = $current;
             }
@@ -146,52 +212,95 @@ final class TicketNumbersRunner
         }
     }
 
+    private static function find(string $kind, string $number): ?string
+    {
+        $current = TicketNumbersStore::current($kind, $number);
+        if ($current !== null) {
+            return $current;
+        }
+        $format = self::$rules[$kind]['format'] ?? null;
+        if ($format && $format->isShort($number)) {
+            $hits = array_values(array_filter(TicketNumbersStore::like($kind, '%' . $number, 20),
+                static function ($hit) use ($format) { return $format->counter($hit) !== null; }));
+            if (count($hits) === 1) {
+                return $hits[0];
+            }
+        }
+        // 27-0123-T1: a task on a ticket, with a short or old number of the ticket
+        $split = $kind === 'task' && isset(self::$rules['ticket_task']) ? self::$rules['ticket_task']['format']->splitTicket($number) : null;
+        $ticket = $split ? self::find('ticket', $split[0]) : null;
+        return $ticket !== null && TicketNumbersStore::like('task', $ticket . $split[1], 1) ? $ticket . $split[1] : null;
+    }
+
     private static function assign($object): void
     {
         $kind = self::kind($object);
-        if (!isset(self::$rules[$kind])) {
-            return;
-        }
-        $format = self::$rules[$kind]['format'];
-        $restart = self::$rules[$kind]['restart'];
         try {
-            $codes = self::codesOf($object);
-            $now = self::$now ?: new DateTimeImmutable();
-            if ($format->build($codes, $now, 1) === null) {
-                return; // a code is missing: osTicket's number stays, no counter is used up
+            $number = self::allocate($object);
+            if ($number !== null) {
+                TicketNumbersStore::setNumber($kind, (int) $object->getId(), $number);
+                $object->ht['number'] = $number;
             }
-            $period = TicketNumbersFormat::period($restart, $now);
-            for ($try = 0; $try < 20; $try++) {
-                $counter = TicketNumbersStore::next($kind, $period);
-                $number = $format->build($codes, $now, $counter);
-                if (strlen($number) > TicketNumbersFormat::LENGTH_MAX) {
-                    throw new RuntimeException("$number is too long");
-                }
-                if (!TicketNumbersStore::taken($kind, $number)
-                        && !TicketNumbersStore::like($kind, $format->anyCode($now, $counter), 1)) {
-                    TicketNumbersStore::setNumber($kind, (int) $object->getId(), $number);
-                    $object->ht['number'] = $number;
-                    return;
-                }
-                // Counter behind the numbers in use, e.g. after a changed
-                // restart setting: jump to the highest one.
-                $max = 0;
-                foreach (TicketNumbersStore::like($kind, $format->anyCode($now, null), 1000000) as $used) {
-                    $max = max($max, (int) $format->counter($used));
-                }
-                TicketNumbersStore::raise($kind, $period, $max);
-            }
-            throw new RuntimeException('no free number found');
         } catch (Throwable $e) {
             self::log('New ' . $kind . ' ' . (int) $object->getId() . ' keeps its number: ' . $e->getMessage());
         }
+    }
+
+    /** A free number, or null if there is no format or a code is missing. Then no counter is used up. */
+    private static function allocate($object): ?string
+    {
+        $rule = self::rule($object);
+        if (!$rule) {
+            return null;
+        }
+        $kind = self::kind($object);
+        $format = $rule['format'];
+        $codes = self::codesOf($object);
+        $now = self::$now ?: new DateTimeImmutable();
+        if ($format->build($codes, $now, 1) === null) {
+            return null;
+        }
+        $ticket = $codes['TICKET'] ?? '';
+        $period = $ticket !== '' ? TicketNumbersStore::ticketPeriod((int) $object->get('object_id'))
+            : TicketNumbersFormat::period($rule['restart'], $now);
+        for ($try = 0; $try < 20; $try++) {
+            $counter = TicketNumbersStore::next($kind, $period);
+            $number = $format->build($codes, $now, $counter);
+            if (strlen($number) > TicketNumbersFormat::LENGTH_MAX) {
+                throw new RuntimeException("$number is too long");
+            }
+            if (!TicketNumbersStore::taken($kind, $number)
+                    && !TicketNumbersStore::like($kind, $format->anyCode($now, $counter, $ticket), 1)) {
+                return $number;
+            }
+            // Counter behind the numbers in use, e.g. after a changed
+            // restart setting: jump to the highest one.
+            $max = 0;
+            foreach (TicketNumbersStore::like($kind, $format->anyCode($now, null, $ticket), 1000000) as $used) {
+                $max = max($max, (int) $format->counter($used));
+            }
+            TicketNumbersStore::raise($kind, $period, $max);
+        }
+        throw new RuntimeException('no free number found');
+    }
+
+    /** @return array{format:TicketNumbersFormat, restart:string}|null */
+    private static function rule($object): ?array
+    {
+        $onTicket = $object instanceof Task && isset(self::$rules['ticket_task'])
+            && $object->get('object_type') === 'T' && (int) $object->get('object_id') > 0;
+        return self::$rules[$onTicket ? 'ticket_task' : self::kind($object)] ?? null;
     }
 
     /** @return array<string, string> */
     private static function codesOf($object): array
     {
         $out = array();
-        foreach (self::$rules[self::kind($object)]['format']->codes() as $variable) {
+        $rule = self::rule($object);
+        if ($rule === (self::$rules['ticket_task'] ?? null)) {
+            return array('TICKET' => (string) TicketNumbersStore::numberOf('ticket', (int) $object->get('object_id')));
+        }
+        foreach ($rule['format']->codes() as $variable) {
             $key = $object->get(self::COLUMNS[$variable]);
             if ($variable === 'SLA' && !$key && isset(self::$fresh[(int) $object->getId()])) {
                 $key = self::expectedSla($object);

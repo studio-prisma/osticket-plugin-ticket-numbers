@@ -109,6 +109,19 @@ check('F6 no date, no short form', !compile('{DEPT}-{NNNN}', 'never')->isShort('
 check('F7 pattern', $f->anyCode($jan, 7) === '%-27-0007' && $f->anyCode($jan, null) === '%-27-%');
 check('F7 counter of a number', $f->counter('IDEA-27-0123') === 123);
 
+// ---- F10 tasks on a ticket
+$f = compile('{TICKET}-T{NNN}', 'never', $F::TICKET_TASK_CODES);
+check('F10 number of the ticket plus counter', $f->build(array('TICKET' => 'SRV-27-0123'), $jan, 1) === 'SRV-27-0123-T001'
+    && $f->build(array('TICKET' => '007178'), $jan, 1000) === '007178-T1000');
+check('F10 no ticket number, no task number', $f->build(array('TICKET' => ''), $jan, 1) === null && $f->build(array('TICKET' => "1' x"), $jan, 1) === null);
+check('F10 split', $f->splitTicket('SRV-27-0123-T001') === array('SRV-27-0123', '-T001') && $f->splitTicket('SRV-T27-0045') === null
+    && $f->splitTicket('SRV-27-0123') === null);
+check('F10 pattern stays on the ticket', $f->anyCode($jan, null, 'SRV-27-0123') === 'SRV-27-0123-T%');
+foreach (array('{NNN}', 'T-{TICKET}-{N}', '{TICKET}{N}', '{TICKET}-{YY}-{N}', '{TICKET}-{DEPT}-{N}', '{TICKET}-{TICKET}-{N}', '{TICKET}-T') as $t) {
+    check("F10 refused: $t", is_array(compile($t, 'never', $F::TICKET_TASK_CODES)));
+}
+check('F10 {TICKET} only there', is_array(compile('{TICKET}-{N}', 'never')) && is_array(compile('{TICKET}-{N}', 'never', $F::TASK_CODES)));
+
 // ---- F8 periods
 $dec = new DateTimeImmutable('2026-12-31 23:59:59');
 check('F8 year, month, never', $F::period('year', $dec) === '2026' && $F::period('month', $dec) === '2026-12' && $F::period('never', $dec) === 'all');

@@ -9,14 +9,15 @@ require_once __DIR__ . '/src/TicketNumbersStore.php';
 
 class TicketNumbersConfig extends PluginConfig
 {
-    public const DEFAULTS = array('ticket' => '{DEPT}-{YY}-{NNNN}', 'task' => '{DEPT}-T{YY}-{NNNN}');
+    public const DEFAULTS = array('ticket' => '{DEPT}-{YY}-{NNNN}', 'ticket_task' => '{TICKET}-T{NNN}', 'task' => '{DEPT}-T{YY}-{NNNN}');
     public const RESTART = array('year', 'month', 'never');
     private const NAMES = array('DEPT' => 'departments', 'TOPIC' => 'help topics', 'SLA' => 'SLA plans', 'SOURCE' => 'ticket sources');
 
     /** @return string[] */
     public static function variables(string $kind): array
     {
-        return $kind === 'task' ? TicketNumbersFormat::TASK_CODES : TicketNumbersFormat::CODES;
+        return array('task' => TicketNumbersFormat::TASK_CODES, 'ticket_task' => TicketNumbersFormat::TICKET_TASK_CODES)[$kind]
+            ?? TicketNumbersFormat::CODES;
     }
 
     public function getOptions()
@@ -30,18 +31,26 @@ class TicketNumbersConfig extends PluginConfig
                          . 'If a code changes on the ticket, its number changes too; the old one keeps working. Empty: osTicket\'s own numbers.',
             )),
         );
-        foreach (array('ticket' => 'Tickets', 'task' => 'Tasks') as $kind => $label) {
+        $kinds = array(
+            'ticket'      => array('Tickets', ''),
+            'ticket_task' => array('Tasks on a ticket', '{TICKET} = number of the ticket, e.g. SRV-27-0123-T001. Counted per ticket. '
+                . 'If the number of the ticket changes, its tasks follow. Empty: same format as tasks without a ticket.'),
+            'task'        => array('Tasks without a ticket', 'Only {DEPT} of the codes. A counter of their own.'),
+        );
+        foreach ($kinds as $kind => $text) {
             $options[$kind . '_format'] = new TextboxField(array(
-                'label'         => $label,
+                'label'         => $text[0],
                 'default'       => self::DEFAULTS[$kind],
-                'hint'          => $kind === 'task' ? 'Only {DEPT} of the codes. Tasks have a counter of their own.' : '',
+                'hint'          => $text[1],
                 'configuration' => array('size' => 40, 'length' => 80),
             ));
-            $options[$kind . '_restart'] = new ChoiceField(array(
-                'label'   => $label . ': counter restarts',
-                'default' => 'year',
-                'choices' => $restart,
-            ));
+            if ($kind !== 'ticket_task') {
+                $options[$kind . '_restart'] = new ChoiceField(array(
+                    'label'   => $text[0] . ': counter restarts',
+                    'default' => 'year',
+                    'choices' => $restart,
+                ));
+            }
         }
         $options['note'] = new BooleanField(array(
             'label'         => 'Internal note',
@@ -73,7 +82,7 @@ class TicketNumbersConfig extends PluginConfig
 
     public function pre_save(&$config, &$errors)
     {
-        $longest = array();
+        $longest = array('TICKET' => 6); // osTicket's own numbers, if tickets have no format
         foreach (TicketNumbersFormat::CODES as $variable) {
             $longest[$variable] = 0;
             foreach (TicketNumbersStore::options($variable) as $key => $name) {
@@ -87,7 +96,7 @@ class TicketNumbersConfig extends PluginConfig
             }
         }
         $seen = array();
-        foreach (array('ticket', 'task') as $kind) {
+        foreach (array_keys(self::DEFAULTS) as $kind) {
             $field = $kind . '_format';
             $config[$field] = TicketNumbersFormat::clean($config[$field] ?? '');
             if ($config[$field] === '') {
@@ -95,10 +104,13 @@ class TicketNumbersConfig extends PluginConfig
             }
             $problems = array();
             $format = TicketNumbersFormat::compile($config[$field], self::variables($kind),
-                TicketNumbersFormat::choice($config[$kind . '_restart'] ?? null, self::RESTART), $problems);
+                $kind === 'ticket_task' ? 'never' : TicketNumbersFormat::choice($config[$kind . '_restart'] ?? null, self::RESTART), $problems);
             if ($format && $format->maxLength($longest) > TicketNumbersFormat::LENGTH_MAX) {
                 $problems[] = sprintf('Too long: with the longest codes and one spare digit it has %d characters, %d fit.',
                     $format->maxLength($longest), TicketNumbersFormat::LENGTH_MAX);
+            }
+            if ($format && $kind === 'ticket') {
+                $longest['TICKET'] = $format->maxLength($longest);
             }
             if (isset($seen[$config[$field]])) {
                 $problems[] = 'Tickets and tasks need different formats, e.g. a T for tasks.';

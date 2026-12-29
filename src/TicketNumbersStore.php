@@ -106,15 +106,40 @@ final class TicketNumbersStore
     public static function current(string $kind, string $old): ?string
     {
         $id = (int) self::scalar('SELECT value FROM ' . CONFIG_TABLE . self::where(self::oldKey($kind, $old)));
-        $number = $id ? self::scalar('SELECT number FROM ' . self::table($kind) . ' WHERE ' . self::idColumn($kind) . '=' . $id) : null;
+        return $id ? self::numberOf($kind, $id) : null;
+    }
+
+    public static function numberOf(string $kind, int $id): ?string
+    {
+        $number = self::scalar('SELECT number FROM ' . self::table($kind) . ' WHERE ' . self::idColumn($kind) . '=' . $id);
         return $number === null ? null : (string) $number;
     }
 
-    /** Old numbers of something that was deleted. */
+    /** @return array<int, string> task ID => number */
+    public static function tasksOf(int $ticketId): array
+    {
+        $out = array();
+        $res = db_query('SELECT id, number FROM ' . TASK_TABLE . " WHERE object_type='T' AND object_id=" . $ticketId);
+        while ($res && ($row = db_fetch_row($res))) {
+            $out[(int) $row[0]] = (string) $row[1];
+        }
+        return $out;
+    }
+
+    /** Old numbers, and the task counter, of something that was deleted. */
     public static function forget(string $kind, int $id): void
     {
         db_query('DELETE FROM ' . CONFIG_TABLE . ' WHERE namespace=' . db_input(self::NS)
             . ' AND `key` LIKE ' . db_input('old.' . $kind . '.%') . ' AND value=' . db_input((string) $id));
+        if ($kind === 'ticket') {
+            db_query('DELETE FROM ' . CONFIG_TABLE . self::where(self::counterKey('task', self::ticketPeriod($id))));
+        }
+    }
+
+    /** Tasks on a ticket are counted per ticket. */
+    public static function ticketPeriod(int $ticketId): string
+    {
+        return 'ticket-' . $ticketId;
     }
 
     private static function table(string $kind): string
