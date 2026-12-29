@@ -1,0 +1,120 @@
+name: Validate
+
+on:
+  push:
+    branches:
+      - main
+  # Drafts do not run; checks start with ready_for_review.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    # Weekly, Monday 06:00 UTC: catches PHP release drift and base image changes.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: PHP Lint (${{ matrix.php }})
+    if: ${{ github.event.pull_request.draft != true }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.0", "8.1", "8.2", "8.3", "8.4"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Syntax check all PHP files
+        run: |
+          fail=0
+          while IFS= read -r -d '' f; do
+            php -l "$f" || fail=1
+          done < <(find . -name '*.php' -print0)
+          exit $fail
+
+      - name: Unit tests
+        run: php tests/unit.php
+
+  actionlint:
+    name: Workflow lint
+    if: ${{ github.event.pull_request.draft != true }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the dependency check compares against the base commit.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: actionlint
+        uses: studio-prisma/github-config-security-workflow/.github/actions/actionlint@7066ce251f8ab46feca9e81763affbe39ca6367c # v1.5.1
+
+      # Three more checks from the central repository. They block: a finding
+      # fails the step (`enforce: "true"`).
+      - name: zizmor
+        if: ${{ !cancelled() }}
+        uses: studio-prisma/github-config-security-workflow/.github/actions/zizmor@7066ce251f8ab46feca9e81763affbe39ca6367c # v1.5.1
+        with:
+          enforce: "true"
+
+      - name: Invisible characters
+        if: ${{ !cancelled() }}
+        uses: studio-prisma/github-config-security-workflow/.github/actions/invisible-chars@7066ce251f8ab46feca9e81763affbe39ca6367c # v1.5.1
+        with:
+          enforce: "true"
+
+      - name: New dependencies
+        if: ${{ !cancelled() }}
+        uses: studio-prisma/github-config-security-workflow/.github/actions/new-deps@7066ce251f8ab46feca9e81763affbe39ca6367c # v1.5.1
+        with:
+          enforce: "true"
+
+  # Zentraler Security-Scan: gitleaks, TruffleHog, Trivy, Semgrep (alle blockierend).
+  # Semgrep blockiert neue Funde und jeden Fund eines Vollscans. Version: Commit des Release-Tags, siehe Kommentar.
+  security:
+    if: ${{ github.event.pull_request.draft != true }}
+    uses: studio-prisma/github-config-security-workflow/.github/workflows/security.yml@7066ce251f8ab46feca9e81763affbe39ca6367c # v1.5.1
+    # security-events: write for the upload of full-scan results to code scanning.
+    permissions:
+      contents: read
+      security-events: write
+    with:
+      sarif-upload: true
+      semgrep-rules: "p/php p/security-audit"
+      # No open findings left: a full scan (schedule, manual run, new branch)
+      # fails on any finding as well.
+      semgrep-full-scan-blocks: true
+    secrets:
+      identity-pattern: ${{ secrets.IDENTITY_PATTERN }}
+
+  # Single aggregating context for the branch ruleset: required-status-check
+  # names are job names, and the lint matrix produces one per PHP version.
+  gate:
+    # Other name on drafts: a skipped "Gate" must not count as passed.
+    name: ${{ github.event.pull_request.draft && 'Gate (draft)' || 'Gate' }}
+    runs-on: ubuntu-latest
+    needs: [lint, security, actionlint]
+    if: ${{ always() && github.event.pull_request.draft != true }}
+    steps:
+      - name: Fail unless every job succeeded
+        if: >-
+          contains(needs.*.result, 'failure') ||
+          contains(needs.*.result, 'cancelled') ||
+          contains(needs.*.result, 'skipped')
+        run: |
+          echo "lint=${{ needs.lint.result }}"
+          echo "actionlint=${{ needs.actionlint.result }}"
+          exit 1

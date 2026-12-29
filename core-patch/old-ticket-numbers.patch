@@ -1,0 +1,108 @@
+--- a/include/ajax.tickets.php
++++ b/include/ajax.tickets.php
+@@ -123,6 +123,10 @@
+         if (strlen(Format::searchable($q)) < 3)
+             return $this->json_encode($tickets);
+ 
++        // An old number finds the ticket under its current one
++        if (($current = Ticket::lookupByNumber($q)))
++            $q = $current->getNumber();
++
+         if (!$visibility)
+             $visibility = $thisstaff->getTicketsVisibility();
+ 
+--- a/include/class.ticket.php
++++ b/include/class.ticket.php
+@@ -4026,9 +4026,16 @@
+             if ($row = $query->first())
+                 return $row[0];
+         }
+-        else {
+-            return $query->first();
++        elseif ($found = $query->first()) {
++            return $found;
+         }
++
++        // Nothing found: a plugin may know the current number of a ticket
++        // that was renumbered. The lookup, $email included, runs again with it.
++        $data = array('number' => $number, 'current' => null);
++        Signal::send('ticket.number.missing', null, $data);
++        if ($data['current'] && $data['current'] !== $number)
++            return static::getIdByNumber($data['current'], $email, $ticket);
+     }
+ 
+     static function lookupByNumber($number, $email=null) {
+--- a/scp/tickets.php
++++ b/scp/tickets.php
+@@ -35,7 +35,7 @@
+ if(isset($_REQUEST['id']) || isset($_REQUEST['number'])) {
+     if($_REQUEST['id'] && !($ticket=Ticket::lookup($_REQUEST['id'])))
+          $errors['err']=sprintf(__('%s: Unknown or invalid ID.'), __('ticket'));
+-    elseif($_REQUEST['number'] && !($ticket=Ticket::lookup(array('number' => $_REQUEST['number']))))
++    elseif($_REQUEST['number'] && !($ticket=Ticket::lookupByNumber($_REQUEST['number'])))
+          $errors['err']=sprintf(__('%s: Unknown or invalid number.'), __('ticket'));
+      elseif(!$ticket || !$ticket->checkStaffPerm($thisstaff)) {
+          $errors['err']=__('Access denied. Contact admin if you believe this is in error');
+@@ -97,6 +97,9 @@
+                 ];
+             } elseif (Validator::is_numeric($_GET['query'])) {
+                 $criteria = ['number', 'contains', $_GET['query']];
++            } elseif (($found = Ticket::lookupByNumber(trim($_GET['query'])))) {
++                // Numbers with letters, and old ones of renumbered tickets
++                $criteria = ['number', 'contains', $found->getNumber()];
+             } else {
+                 $criteria = [':keywords', null, $_GET['query']];
+             }
+--- a/include/ajax.tasks.php
++++ b/include/ajax.tasks.php
+@@ -31,6 +31,10 @@
+         if (!isset($_REQUEST['q']) || $_REQUEST['q'] === '')
+             return $this->json_encode($tasks);
+ 
++        // An old number finds the task under its current one
++        if (($id = Task::lookupIdByNumber($_REQUEST['q'])) && ($task = Task::lookup($id)))
++            $_REQUEST['q'] = $task->getNumber();
++
+         $visibility = Q::any(array(
+             'staff_id' => $thisstaff->getId(),
+             'team_id__in' => $thisstaff->teams->values_flat('team_id'),
+--- a/include/class.task.php
++++ b/include/class.task.php
+@@ -1499,6 +1499,13 @@
+         if (($task = self::lookup(array('number' => $number))))
+             return $task->getId();
+ 
++        // Nothing found: a plugin may know the current number of a task
++        // that was renumbered.
++        $data = array('number' => $number, 'current' => null);
++        Signal::send('task.number.missing', null, $data);
++        if ($data['current'] && $data['current'] !== $number
++                && ($task = self::lookup(array('number' => $data['current']))))
++            return $task->getId();
+     }
+ 
+     static function isNumberUnique($number) {
+--- a/include/staff/tasks.inc.php
++++ b/include/staff/tasks.inc.php
+@@ -85,8 +85,10 @@
+     // Consider basic search
+     if ($_REQUEST['query']) {
+         $results_type=__('Search Results');
++        // An old number finds the task under its current one
++        $found = ($id = Task::lookupIdByNumber(trim($_REQUEST['query']))) ? Task::lookup($id) : null;
+         $tasks = $tasks->filter(Q::any(array(
+-            'number__startswith' => $_REQUEST['query'],
++            'number__startswith' => $found ? $found->getNumber() : $_REQUEST['query'],
+             'cdata__title__contains' => $_REQUEST['query'],
+         )));
+         unset($_SESSION[$queue_key]);
+@@ -159,7 +161,8 @@
+     $queue_columns['number']['sort_dir'] = $sort_dir;
+     $tasks->extra(array(
+         'order_by'=>array(
+-            array(SqlExpression::times(new SqlField('number'), 1), $orm_dir)
++            array(SqlExpression::times(new SqlField('number'), 1), $orm_dir),
++            array(new SqlField('number'), $orm_dir) // numbers with letters
+         )
+     ));
+     break;
