@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-30
+
 ### Added
 
 - Ticket and task numbers from a template: codes for department, help topic, SLA plan and source, year, month and counter.
