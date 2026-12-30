@@ -97,7 +97,11 @@ const subNo = sub.map(c => (c.text.match(/[A-Z]{2,6}-\d{2}-\d{4,}-T\d{3,}/) || [
 check('4 parallel tasks on a ticket: T001 to T004', subNo.join() === [1, 2, 3, 4].map(i => `${parent}-T00${i}`).join(), sub.map(c => c.text.slice(0, 160)).join(' | '));
 r = await scp(`/scp/tickets.php?number=${parent}`);
 const pid2 = (r.text.match(/tickets\.php\?id=(\d+)/) || [])[1];
-await scp(`/scp/ajax.php/tickets/${pid2}/transfer`, { headers: { 'X-CSRFToken': csrf, 'X-Requested-With': 'XMLHttpRequest' }, body: { [select[1]]: target[1], __CSRFToken__: csrf } });
+// field names are made per form
+r = await scp(`/scp/ajax.php/tickets/${pid2}/transfer`, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+const field2 = r.text.match(/<select[^>]*name="([^"]+)"/)[1];
+r = await scp(`/scp/ajax.php/tickets/${pid2}/transfer`, { headers: { 'X-CSRFToken': csrf, 'X-Requested-With': 'XMLHttpRequest' }, body: { [field2]: target[1], __CSRFToken__: csrf } });
+check('second transfer accepted', r.status === 201, r.status + ' field ' + field2 + ' / ' + select[1]);
 const subNow = parent.replace(/^[A-Z]+/, 'IDEA') + '-T002', subOld = parent + '-T002';
 for (const q of [subOld, subNow, subNow.replace(/^IDEA-/, '')]) {
   r = await scp(`/scp/tasks.php?a=search&query=${q}`);
@@ -107,6 +111,10 @@ for (const q of [subOld, subNow, subNow.replace(/^IDEA-/, '')]) {
 }
 r = await scp(`/scp/tickets.php?id=${pid2}`);
 check('ticket page after the move', r.status === 200 && r.text.includes(parent.replace(/^[A-Z]+/, 'IDEA')));
+
+// a digits-only number that is not a current one goes through the same lookup
+r = await scp('/scp/tickets.php?a=search&query=990001');
+check('search: old digits-only number', /SRV-94-\d{4}/.test(r.text), 'run run.php first');
 
 const lists = [];
 for (const dir of [0, 1]) {

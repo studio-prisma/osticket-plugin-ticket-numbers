@@ -41,11 +41,11 @@ What the plugin guarantees. The IDs appear in the test output: F in `tests/unit.
 | T12 | Error | The ticket or task is created or moved anyway and keeps its number; warning in the system log |
 | T13 | Invalid settings | Not saved, with a reason per field |
 | T14 | Tasks on a ticket | Number of the ticket plus a counter per ticket. If the ticket number changes, all its tasks follow, without a note of their own. Moved to another ticket, put on or taken off one: new number there, with a note. Tasks with osTicket numbers stay. Old and short numbers (`27-0123-T001`) resolve |
+| T15 | Existing tickets and tasks | Only on request, with `tools/renumber.php`: counted in the year (month) of creation, oldest first, no notes, old numbers resolve. All or nothing, a second run changes nothing. Without a code the number stays. Refused without the core patch |
 
 ## Left out on purpose
 
 - **`{PRIORITY}`:** stored in form data, not on the ticket, and changes too often for a number.
 - **A counter per department:** a transfer could then hit a number already in use.
-- **Renumbering existing tickets:** their numbers are in customers' mailboxes.
 - **Deleting a department:** osTicket moves its tickets in one query without telling plugins. They keep their code until the next move.
 - **Merged and linked tickets** keep their own numbers.

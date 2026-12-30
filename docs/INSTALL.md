@@ -19,6 +19,16 @@ Order matters. Stop where a step says so.
 | Open the ticket as a customer with address and old number | Access as before |
 | The same with someone else's address | Refused |
 
+## Renumber existing tickets
+
+Optional. Do it right after step 6: new tickets already use up numbers, the older ones then get higher ones.
+
+1. **Back up the database.** There is no undo command, going back means restoring this backup.
+2. **Dry run** in the osTicket root, as the user of the web server: `php include/plugins/ticket-numbers/tools/renumber.php`. It lists every old and new number, and what stays because its department has no code.
+3. **Write:** the same command with `--apply`. All or nothing.
+
+Tickets are counted oldest first in the year they were created in, closed ones included. Old numbers keep working in search, links, customer access and mail replies. No mails, no notes. Numbers written in texts stay as they are.
+
 ## Kill switch and removal
 
 - **At once:** create an empty file `DISABLED` in the plugin folder. New tickets get osTicket's own numbers again, existing numbers stay.

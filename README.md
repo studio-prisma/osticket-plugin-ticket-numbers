@@ -60,7 +60,7 @@ Every rule and edge case: [docs/SPEC.md](docs/SPEC.md).
 
 ## Known limits
 
-- Existing tickets are not renumbered, and tickets in osTicket's own format stay as they are on transfer.
+- Existing tickets keep their numbers, also on transfer, until you [renumber them](docs/INSTALL.md#renumber-existing-tickets).
 - Without the core patch, old numbers find nothing. Mail replies still thread by message ID.
 - The search suggestions match from the start of a number. For the last digits alone, press Enter.
 - 20 characters have to hold the ticket number plus the task counter. With the default formats, codes can have up to 5 letters.

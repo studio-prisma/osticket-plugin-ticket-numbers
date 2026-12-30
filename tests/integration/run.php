@@ -153,6 +153,10 @@ $warnings = warnings();
 $depts = array('DEPT' => array($support => 'SRV', $sales => 'IDEA'));
 $legacy = (int) scalar('SELECT ticket_id FROM ' . TICKET_TABLE . " WHERE number NOT LIKE '%-%' LIMIT 1");
 $legacyNumber = (string) scalar('SELECT number FROM ' . TICKET_TABLE . " WHERE ticket_id=$legacy");
+if (!$legacy) {
+    fwrite(STDERR, "needs a ticket with one of osTicket's own numbers\n");
+    exit(2);
+}
 
 // ---- T1 creation, with the stored settings
 $atEntry = null;
@@ -409,6 +413,36 @@ check('T14 deleted ticket: its counter is gone', (int) scalar('SELECT COUNT(*) F
 rules('{DEPT}-{YY}-{NNNN}', 'year', $depts, '{DEPT}-T{YY}-{NNNN}');
 $k6 = task($support, $T);
 check('T14 format for tasks on a ticket empty: the other one', stored($k6) === 'SRV-T93-0003', stored($k6));
+
+// ---- T15 renumbering existing ones
+rules(null, 'year', $depts); // osTicket's own numbers
+$legacyOf = static function ($object, string $number, string $created) use ($id) {
+    $isTask = $object instanceof Task;
+    q('UPDATE ' . ($isTask ? TASK_TABLE : TICKET_TABLE) . ' SET number=' . db_input($number) . ', created=' . db_input($created)
+        . ' WHERE ' . ($isTask ? 'id' : 'ticket_id') . '=' . $id($object));
+    $object->ht['number'] = $number;
+    $object->ht['created'] = $created;
+};
+$at('2095-02-02');
+$t = create($support);
+$legacyOf($t, '990001', '2094-05-05 10:00:00');
+$k = task($sales, $id($t));
+$legacyOf($k, '990002', '2094-05-06 10:00:00');
+$free = task($sales);
+$legacyOf($free, '990003', '2094-05-07 10:00:00');
+rules('{DEPT}-{YY}-{NNNN}', 'year', $depts, '{DEPT}-T{YY}-{NNNN}', '{TICKET}-T{NNN}');
+$n = notes($t);
+$new = TicketNumbersRunner::renumber($t);
+check('T15 year of creation, not today', $new !== null && preg_match('/^SRV-94-\d{4,}$/', $new) === 1 && stored($t) === $new, $new);
+check('T15 no note', notes($t) === $n);
+check('T15 task on the ticket', TicketNumbersRunner::renumber($k) === $new . '-T001' && stored($k) === $new . '-T001', stored($k));
+check('T15 task without a ticket', preg_match('/^IDEA-T94-\d{4,}$/', (string) TicketNumbersRunner::renumber($free)) === 1, stored($free));
+check('T15 old numbers find them', $find('990001') === $id($t) && $byNo('990002') === $id($k) && $byNo('990003') === $id($free));
+check('T15 a second run changes nothing', TicketNumbersRunner::renumber($t) === null && TicketNumbersRunner::renumber($k) === null && stored($t) === $new);
+check('T15 today is today again', strpos(stored(create($support)), 'SRV-95-') === 0);
+$m = create($maintenance);
+$legacyOf($m, '990004', '2094-05-05 10:00:00');
+check('T15 no code: number stays', TicketNumbersRunner::renumber($m) === null && stored($m) === '990004');
 
 // ---- T12 failure: creation goes on
 rules('{DEPT}-{YY}-{NNNN}', 'year', array('DEPT' => array($support => 'SRV')));

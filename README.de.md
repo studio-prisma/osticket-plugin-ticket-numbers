@@ -60,7 +60,7 @@ Alle Regeln und Grenzfälle: [docs/SPEC.md](docs/SPEC.md) (englisch).
 
 ## Bekannte Grenzen
 
-- Bestehende Tickets werden nicht umnummeriert. Tickets im osTicket-Format bleiben auch beim Umzug, wie sie sind.
+- Bestehende Tickets behalten ihre Nummer, auch beim Umzug, bis du sie [umstellst](docs/INSTALL.de.md#bestehende-tickets-umstellen).
 - Ohne Kern-Patch finden alte Nummern nichts. Antworten per Mail werden trotzdem über die Message-ID zugeordnet.
 - Die Suchvorschläge vergleichen ab dem Anfang der Nummer. Für die letzten Ziffern allein Enter drücken.
 - In 20 Zeichen müssen Ticketnummer und Aufgabenzähler passen. Mit den Standardformaten gehen Kürzel bis 5 Buchstaben.

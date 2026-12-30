@@ -153,6 +153,39 @@ final class TicketNumbersRunner
         }
     }
 
+    /**
+     * Gives an existing ticket or task a number in today's format, counted in
+     * the period it was created in. Used by tools/renumber.php only.
+     *
+     * @return string|null the new number; null if it has one already, or a code is missing
+     */
+    public static function renumber($object): ?string
+    {
+        $rule = self::rule($object);
+        $old = (string) $object->getNumber();
+        if (!$rule || $rule['format']->counter($old) !== null) {
+            return null;
+        }
+        $now = self::$now;
+        self::$now = (new DateTimeImmutable('@' . Misc::db2gmtime($object->getCreateDate())))
+            ->setTimezone(new DateTimeZone(date_default_timezone_get()));
+        try {
+            $new = self::allocate($object);
+        } finally {
+            self::$now = $now;
+        }
+        if ($new === null) {
+            return null;
+        }
+        $id = (int) $object->getId();
+        TicketNumbersStore::rename(self::kind($object), $id, $old, $new);
+        $object->ht['number'] = $new;
+        if (self::kind($object) === 'ticket') {
+            self::renameTasks($id, $new);
+        }
+        return $new;
+    }
+
     private static function note($object, string $old, string $new): void
     {
         if (!self::$note || !($thread = $object->getThread())) {

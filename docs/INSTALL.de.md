@@ -19,6 +19,16 @@ Die Reihenfolge zählt. Brich ab, wo ein Schritt es sagt.
 | Als Kunde mit Adresse und alter Nummer öffnen | Zugang wie bisher |
 | Dasselbe mit fremder Adresse | Abgelehnt |
 
+## Bestehende Tickets umstellen
+
+Freiwillig. Am besten direkt nach Schritt 6: Neue Tickets verbrauchen schon Nummern, die älteren bekommen dann höhere.
+
+1. **Datenbank sichern.** Einen Rückgängig-Befehl gibt es nicht, zurück geht es nur über diese Sicherung.
+2. **Probelauf** im osTicket-Hauptordner, als Benutzer des Webservers: `php include/plugins/ticket-numbers/tools/renumber.php`. Er zeigt jede alte und neue Nummer und was bleibt, weil die Abteilung kein Kürzel hat.
+3. **Schreiben:** derselbe Befehl mit `--apply`. Alles oder nichts.
+
+Gezählt wird ab dem ältesten Ticket, im Jahr der Erstellung, geschlossene Tickets eingeschlossen. Alte Nummern funktionieren weiter: Suche, Links, Kundenzugang und Antworten per Mail. Keine Mails, keine Notizen. Nummern in Texten bleiben, wie sie sind.
+
 ## Notausschalter und Entfernen
 
 - **Sofort:** leere Datei `DISABLED` im Plugin-Ordner anlegen. Neue Tickets bekommen wieder osTicket-Nummern, vorhandene bleiben.

@@ -30,9 +30,10 @@ fi
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
-mkdir -p "$STAGE/$NAME/src"
+mkdir -p "$STAGE/$NAME/src" "$STAGE/$NAME/tools"
 cp plugin.php config.php class.TicketNumbersPlugin.php LICENSE "$STAGE/$NAME/"
 cp src/*.php "$STAGE/$NAME/src/"
+cp tools/renumber.php "$STAGE/$NAME/tools/"
 
 # Reject anything that must never ship.
 if grep -rniE "(passw(or)?d|secret|token)[[:space:]]*=[[:space:]]*['\"][A-Za-z0-9]{8,}" "$STAGE/$NAME"; then
